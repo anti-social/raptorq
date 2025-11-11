@@ -8,6 +8,7 @@ use core::iter;
 use alloc::{collections::BTreeSet as Set, vec::Vec};
 
 use crate::base::EncodingPacket;
+use crate::base::Error;
 use crate::base::ObjectTransmissionInformation;
 use crate::base::intermediate_tuple;
 use crate::base::partition;
@@ -84,20 +85,16 @@ impl Decoder {
     /// `packet` must not be corrupt; see the
     /// [crate-level documentation](crate#erasure-correction-not-error-detection).
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the packet's source block number is out of range for this
-    /// decoder's [`ObjectTransmissionInformation`], or if its payload is shorter
-    /// than the symbol size.
-    pub fn decode(&mut self, packet: EncodingPacket) -> Option<Vec<u8>> {
-        let block_number = packet.payload_id.source_block_number() as usize;
-        if self.blocks[block_number].is_none() {
-            self.blocks[block_number] =
-                self.block_decoders[block_number].decode(iter::once(packet));
-        }
+    /// Returns [`Error::InvalidPacket`] if the packet's source block number is
+    /// out of range for this decoder's [`ObjectTransmissionInformation`], or if
+    /// its payload length differs from the symbol size.
+    pub fn decode(&mut self, packet: EncodingPacket) -> Result<Option<Vec<u8>>, Error> {
+        self.add_packet(packet)?;
         for block in self.blocks.iter() {
             if block.is_none() {
-                return None;
+                return Ok(None);
             }
         }
 
@@ -107,16 +104,24 @@ impl Decoder {
         }
 
         result.truncate(self.config.transfer_length() as usize);
-        Some(result)
+        Ok(Some(result))
+    }
+
+    fn add_packet(&mut self, packet: EncodingPacket) -> Result<(), Error> {
+        let block_number = packet.payload_id.source_block_number() as usize;
+        let block = self
+            .blocks
+            .get_mut(block_number)
+            .ok_or(Error::InvalidPacket)?;
+        if block.is_none() {
+            *block = self.block_decoders[block_number].decode(iter::once(packet))?;
+        }
+        Ok(())
     }
 
     #[cfg(not(feature = "python"))]
-    pub fn add_new_packet(&mut self, packet: EncodingPacket) {
-        let block_number = packet.payload_id.source_block_number() as usize;
-        if self.blocks[block_number].is_none() {
-            self.blocks[block_number] =
-                self.block_decoders[block_number].decode(iter::once(packet));
-        }
+    pub fn add_new_packet(&mut self, packet: EncodingPacket) -> Result<(), Error> {
+        self.add_packet(packet)
     }
 
     #[cfg(not(feature = "python"))]
@@ -300,19 +305,21 @@ impl SourceBlockDecoder {
     /// `packets` must not be corrupt; see the
     /// [crate-level documentation](crate#erasure-correction-not-error-detection).
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if a packet's source block number differs from this decoder's, or
-    /// if its payload is shorter than the symbol size.
+    /// Returns [`Error::InvalidPacket`] if a packet's source block number
+    /// differs from this decoder's, or if its payload length differs from the
+    /// symbol size. Packets preceding the invalid one have already been added.
     pub fn decode<T: IntoIterator<Item = EncodingPacket>>(
         &mut self,
         packets: T,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>, Error> {
         for packet in packets {
-            assert_eq!(
-                self.source_block_id,
-                packet.payload_id.source_block_number()
-            );
+            if packet.payload_id.source_block_number() != self.source_block_id
+                || packet.data.len() != self.symbol_size as usize
+            {
+                return Err(Error::InvalidPacket);
+            }
 
             let (payload_id, payload) = packet.split();
             if self.received_esi.insert(payload_id.encoding_symbol_id()) {
@@ -334,7 +341,7 @@ impl SourceBlockDecoder {
 
         // Case 1: the number of received packets is insufficient for decoding
         if self.received_esi.len() < self.source_block_symbols as usize {
-            return None;
+            return Ok(None);
         }
 
         // Case 2: we have all source symbols and can return them without decoding
@@ -346,7 +353,7 @@ impl SourceBlockDecoder {
             }
 
             self.decoded = true;
-            return Some(result);
+            return Ok(Some(result));
         }
 
         // Case 3: we may have sufficient symbols to do a standard decoding
@@ -406,7 +413,7 @@ impl SourceBlockDecoder {
                 self.try_pi_decode_no_hdpc(matrix, d_no_hdpc)
             };
             if result.is_some() {
-                return result;
+                return Ok(result);
             }
             // Reset decoded flag since the no-HDPC attempt may have set it on a false path
             self.decoded = false;
@@ -436,13 +443,13 @@ impl SourceBlockDecoder {
                 self.source_block_symbols,
                 &encoded_isis,
             );
-            self.try_pi_decode(constraint_matrix, hdpc, d)
+            Ok(self.try_pi_decode(constraint_matrix, hdpc, d))
         } else {
             let (constraint_matrix, hdpc) = generate_constraint_matrix::<DenseBinaryMatrix>(
                 self.source_block_symbols,
                 &encoded_isis,
             );
-            self.try_pi_decode(constraint_matrix, hdpc, d)
+            Ok(self.try_pi_decode(constraint_matrix, hdpc, d))
         }
     }
 
@@ -538,7 +545,7 @@ mod codec_tests {
 
         let mut result = None;
         while !packets.is_empty() {
-            result = decoder.decode(packets.pop().unwrap());
+            result = decoder.decode(packets.pop().unwrap()).unwrap();
             if result.is_some() {
                 break;
             }
@@ -567,7 +574,7 @@ mod codec_tests {
         let mut result = None;
         for packet in encoder.get_encoded_packets(0) {
             assert_eq!(result, None);
-            result = decoder.decode(packet);
+            result = decoder.decode(packet).unwrap();
         }
         assert_eq!(result.unwrap(), data);
 
@@ -582,7 +589,7 @@ mod codec_tests {
 
         let mut result = None;
         while !packets.is_empty() {
-            result = decoder.decode(packets.pop().unwrap());
+            result = decoder.decode(packets.pop().unwrap()).unwrap();
             if result.is_some() {
                 break;
             }
@@ -635,7 +642,7 @@ mod codec_tests {
             let mut result = None;
             for packet in encoder.source_packets() {
                 assert_eq!(result, None);
-                result = decoder.decode(iter::once(packet));
+                result = decoder.decode(iter::once(packet)).unwrap();
             }
 
             assert_eq!(result.unwrap(), data);
@@ -694,7 +701,29 @@ mod codec_tests {
         for _ in 0..iterations {
             let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
             let start = packets.len() - elements_and_overhead as usize;
-            decoder.decode(packets.drain(start..));
+            decoder.decode(packets.drain(start..)).unwrap();
+        }
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn invalid_packet() {
+        let data1: Vec<u8> = (0..130).map(|i| i as u8).collect();
+        let data2: Vec<u8> = (0..100).rev().map(|i| i as u8).collect();
+
+        let encoder1 = Encoder::with_defaults(&data1, 24);
+        let encoder2 = Encoder::with_defaults(&data2, 13);
+
+        let mut packets = encoder1.get_encoded_packets(2);
+        packets.extend(encoder2.get_encoded_packets(4));
+
+        packets.shuffle(&mut rand::rng());
+
+        let config = ObjectTransmissionInformation::with_defaults(100, 13);
+        let mut decoder = Decoder::new(config);
+        for pkt in packets {
+            // Error is ok but panic is not
+            let _ = decoder.decode(pkt);
         }
     }
 
@@ -751,7 +780,7 @@ mod codec_tests {
             if parsed_packets < elements / symbol_size && result.is_some() {
                 return false;
             }
-            result = decoder.decode(iter::once(packet));
+            result = decoder.decode(iter::once(packet)).unwrap();
         }
 
         return result.unwrap() == data;
@@ -788,7 +817,7 @@ mod codec_tests {
 
             let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
             let all_packets = source_packets.into_iter().chain(repair_packets);
-            let result = decoder.decode(all_packets);
+            let result = decoder.decode(all_packets).unwrap();
 
             assert!(
                 result.is_some(),
@@ -827,7 +856,7 @@ mod codec_tests {
             let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
             let mut result = None;
             for packet in repair_packets {
-                result = decoder.decode(iter::once(packet));
+                result = decoder.decode(iter::once(packet)).unwrap();
                 if result.is_some() {
                     break;
                 }

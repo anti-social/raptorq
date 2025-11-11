@@ -29,7 +29,7 @@ fn benchmark(symbol_size: u16, overhead: f64) -> u64 {
         for _ in 0..iterations {
             let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
             let start = packets.len() - elements_and_overhead as usize;
-            if let Some(result) = decoder.decode(packets.drain(start..)) {
+            if let Some(result) = decoder.decode(packets.drain(start..)).unwrap() {
                 black_box_value += result[0] as u64;
             }
         }

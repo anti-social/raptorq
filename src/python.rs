@@ -77,7 +77,9 @@ impl Decoder {
         packet: Bound<'_, PyBytes>,
     ) -> PyResult<Option<Py<PyBytes>>> {
         let packet = EncodingPacket::deserialize(packet.as_bytes());
-        let result = py.detach(|| self.decoder.decode(packet));
+        let result = py
+            .detach(|| self.decoder.decode(packet))
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         Ok(result.map(|data| PyBytes::new(py, &data).into()))
     }
 }
