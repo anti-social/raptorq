@@ -77,7 +77,8 @@ pub static OCTET_MUL: [[u8; 256]; 256] = calculate_octet_mul_table();
     all(
         feature = "std",
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    )
+    ),
+    all(feature = "std", target_arch = "arm", raptorq_arm_neon_c)
 ))]
 pub const OCTET_MUL_HI_BITS: [[u8; 32]; 256] = calculate_octet_mul_hi_table();
 #[cfg(any(
@@ -85,7 +86,8 @@ pub const OCTET_MUL_HI_BITS: [[u8; 32]; 256] = calculate_octet_mul_hi_table();
     all(
         feature = "std",
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    )
+    ),
+    all(feature = "std", target_arch = "arm", raptorq_arm_neon_c)
 ))]
 pub const OCTET_MUL_LOW_BITS: [[u8; 32]; 256] = calculate_octet_mul_low_table();
 
@@ -98,7 +100,8 @@ const fn const_mul(x: usize, y: usize) -> u8 {
     all(
         feature = "std",
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    )
+    ),
+    all(feature = "std", target_arch = "arm", raptorq_arm_neon_c)
 ))]
 const fn calculate_octet_mul_hi_table() -> [[u8; 32]; 256] {
     let mut result = [[0; 32]; 256];
@@ -120,7 +123,8 @@ const fn calculate_octet_mul_hi_table() -> [[u8; 32]; 256] {
     all(
         feature = "std",
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
-    )
+    ),
+    all(feature = "std", target_arch = "arm", raptorq_arm_neon_c)
 ))]
 const fn calculate_octet_mul_low_table() -> [[u8; 32]; 256] {
     let mut result = [[0; 32]; 256];

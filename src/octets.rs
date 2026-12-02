@@ -20,6 +20,87 @@ use crate::octet::Octet;
 #[cfg(all(target_arch = "aarch64", feature = "std"))]
 use std::arch::is_aarch64_feature_detected;
 
+// 32-bit ARM NEON through C (c/octets_neon.c, built by build.rs): the Rust
+// intrinsics in core::arch::arm, and is_arm_feature_detected!, need nightly.
+#[cfg(all(target_arch = "arm", feature = "std", raptorq_arm_neon_c))]
+mod arm_neon_c {
+    use crate::octet::{OCTET_MUL_HI_BITS, OCTET_MUL_LOW_BITS, Octet};
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    unsafe extern "C" {
+        fn raptorq_neon_available() -> i32;
+        fn raptorq_neon_add_assign(octets: *mut u8, other: *const u8, len: usize);
+        fn raptorq_neon_mulassign_scalar(
+            octets: *mut u8,
+            len: usize,
+            low: *const u8,
+            hi: *const u8,
+        );
+        fn raptorq_neon_fused_addassign_mul_scalar(
+            octets: *mut u8,
+            other: *const u8,
+            len: usize,
+            low: *const u8,
+            hi: *const u8,
+        );
+    }
+
+    // 0: not probed yet, 1: no NEON, 2: NEON. getauxval is cheap, but these
+    // run in the innermost loops of encoding and decoding.
+    static NEON: AtomicU8 = AtomicU8::new(0);
+
+    #[inline]
+    pub fn available() -> bool {
+        match NEON.load(Ordering::Relaxed) {
+            0 => {
+                // SAFETY: reads the auxiliary vector, no arguments.
+                let found = unsafe { raptorq_neon_available() } != 0;
+                NEON.store(if found { 2 } else { 1 }, Ordering::Relaxed);
+                found
+            }
+            state => state == 2,
+        }
+    }
+
+    pub fn add_assign(octets: &mut [u8], other: &[u8]) {
+        assert_eq!(octets.len(), other.len());
+        // SAFETY: both slices are `len` bytes long; the C code reads and
+        // writes exactly that range.
+        unsafe { raptorq_neon_add_assign(octets.as_mut_ptr(), other.as_ptr(), octets.len()) }
+    }
+
+    pub fn mulassign_scalar(octets: &mut [u8], scalar: &Octet) {
+        let low = &OCTET_MUL_LOW_BITS[scalar.byte() as usize];
+        let hi = &OCTET_MUL_HI_BITS[scalar.byte() as usize];
+        // SAFETY: `octets` is `len` bytes; the C code reads 16 bytes of each
+        // 32-byte table.
+        unsafe {
+            raptorq_neon_mulassign_scalar(
+                octets.as_mut_ptr(),
+                octets.len(),
+                low.as_ptr(),
+                hi.as_ptr(),
+            )
+        }
+    }
+
+    pub fn fused_addassign_mul_scalar(octets: &mut [u8], other: &[u8], scalar: &Octet) {
+        assert_eq!(octets.len(), other.len());
+        let low = &OCTET_MUL_LOW_BITS[scalar.byte() as usize];
+        let hi = &OCTET_MUL_HI_BITS[scalar.byte() as usize];
+        // SAFETY: as for add_assign and mulassign_scalar.
+        unsafe {
+            raptorq_neon_fused_addassign_mul_scalar(
+                octets.as_mut_ptr(),
+                other.as_ptr(),
+                octets.len(),
+                low.as_ptr(),
+                hi.as_ptr(),
+            )
+        }
+    }
+}
+
 // An octet vec containing only binary values, which are bit-packed for efficiency
 pub struct BinaryOctetVec {
     // Values are stored packed into the highest bits, with the last value at the highest bit of the
@@ -635,14 +716,11 @@ pub fn mulassign_scalar(octets: &mut [u8], scalar: &Octet) {
             }
         }
     }
-    #[cfg(all(target_arch = "arm", feature = "std"))]
+    #[cfg(all(target_arch = "arm", feature = "std", raptorq_arm_neon_c))]
     {
-        // TODO: enable when stable
-        // if is_arm_feature_detected!("neon") {
-        //     unsafe {
-        //         return mulassign_scalar_neon(octets, scalar);
-        //     }
-        // }
+        if arm_neon_c::available() {
+            return arm_neon_c::mulassign_scalar(octets, scalar);
+        }
     }
 
     return mulassign_scalar_fallback(octets, scalar);
@@ -856,14 +934,11 @@ pub fn fused_addassign_mul_scalar(octets: &mut [u8], other: &[u8], scalar: &Octe
             }
         }
     }
-    #[cfg(all(target_arch = "arm", feature = "std"))]
+    #[cfg(all(target_arch = "arm", feature = "std", raptorq_arm_neon_c))]
     {
-        // TODO: enable when stable
-        // if is_arm_feature_detected!("neon") {
-        //     unsafe {
-        //         return fused_addassign_mul_scalar_neon(octets, other, scalar);
-        //     }
-        // }
+        if arm_neon_c::available() {
+            return arm_neon_c::fused_addassign_mul_scalar(octets, other, scalar);
+        }
     }
 
     return fused_addassign_mul_scalar_fallback(octets, other, scalar);
@@ -1073,14 +1148,11 @@ pub fn add_assign(octets: &mut [u8], other: &[u8]) {
             }
         }
     }
-    #[cfg(all(target_arch = "arm", feature = "std"))]
+    #[cfg(all(target_arch = "arm", feature = "std", raptorq_arm_neon_c))]
     {
-        // TODO: enable when stable
-        // if is_arm_feature_detected!("neon") {
-        //     unsafe {
-        //         return add_assign_neon(octets, other);
-        //     }
-        // }
+        if arm_neon_c::available() {
+            return arm_neon_c::add_assign(octets, other);
+        }
     }
     return add_assign_fallback(octets, other);
 }
@@ -1094,8 +1166,54 @@ mod tests {
     use crate::octet::Octet;
     use crate::octets::mulassign_scalar;
     use crate::octets::{
-        BinaryOctetVec, fused_addassign_mul_scalar, fused_addassign_mul_scalar_binary,
+        BinaryOctetVec, add_assign, fused_addassign_mul_scalar, fused_addassign_mul_scalar_binary,
     };
+
+    // Every scalar, and lengths on both sides of each SIMD width (16 for NEON
+    // and SSSE3, 32 for AVX2) and of the 8-byte step in the add_assign tails:
+    // the single-length tests above leave the vector/tail boundaries untried.
+    #[test]
+    fn simd_kernels_match_scalar_math() {
+        let lengths = [
+            0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 100, 1500,
+        ];
+        for &len in lengths.iter() {
+            let a: Vec<u8> = (0..len).map(|_| rand::rng().random()).collect();
+            let b: Vec<u8> = (0..len).map(|_| rand::rng().random()).collect();
+
+            let mut sum = a.clone();
+            add_assign(&mut sum, &b);
+            let expected: Vec<u8> = a.iter().zip(&b).map(|(x, y)| x ^ y).collect();
+            assert_eq!(expected, sum, "add_assign, len {len}");
+
+            for s in 1..=255u8 {
+                let scalar = Octet::new(s);
+
+                let mut product = a.clone();
+                mulassign_scalar(&mut product, &scalar);
+                let expected: Vec<u8> = a
+                    .iter()
+                    .map(|x| (&Octet::new(*x) * &scalar).byte())
+                    .collect();
+                assert_eq!(expected, product, "mulassign_scalar, scalar {s}, len {len}");
+
+                if s == 1 {
+                    continue; // fused_addassign_mul_scalar asserts scalar != 1
+                }
+                let mut fused = a.clone();
+                fused_addassign_mul_scalar(&mut fused, &b, &scalar);
+                let expected: Vec<u8> = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (Octet::new(*x) + &Octet::new(*y) * &scalar).byte())
+                    .collect();
+                assert_eq!(
+                    expected, fused,
+                    "fused_addassign_mul_scalar, scalar {s}, len {len}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn mul_assign() {
