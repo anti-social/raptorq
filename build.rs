@@ -14,13 +14,19 @@ fn main() {
 
     // -mfpu=neon only lets the compiler emit NEON for this one file; whether
     // the CPU has it is checked at run time (raptorq_neon_available), as the
-    // aarch64 and x86 paths do. cc keeps the target's own -mfloat-abi, so the
-    // object links into soft-float (musleabi, gnueabi) and hard-float
-    // (musleabihf, gnueabihf) binaries alike.
-    cc::Build::new()
-        .file("c/octets_neon.c")
-        .flag("-mfpu=neon")
-        .opt_level(3)
-        .compile("raptorq_octets_neon");
+    // aarch64 and x86 paths do.
+    let mut build = cc::Build::new();
+    build.file("c/octets_neon.c").flag("-mfpu=neon").opt_level(3);
+    // A soft-float target's compiler defaults to -mfloat-abi=soft, under which
+    // GCC's arm_neon.h refuses to compile ("NEON intrinsics not available with
+    // the soft-float ABI"). softfp uses the FPU and NEON inside functions but
+    // passes arguments as soft does, so the object still links into a
+    // musleabi/gnueabi binary. Hard-float targets keep their own -mfloat-abi.
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let abi = std::env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
+    if !abi.ends_with("hf") && !target.ends_with("hf") {
+        build.flag("-mfloat-abi=softfp");
+    }
+    build.compile("raptorq_octets_neon");
     println!("cargo::rustc-cfg=raptorq_arm_neon_c");
 }
