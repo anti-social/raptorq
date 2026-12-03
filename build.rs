@@ -17,6 +17,13 @@ fn main() {
     // aarch64 and x86 paths do.
     let mut build = cc::Build::new();
     build.file("c/octets_neon.c").flag("-mfpu=neon").opt_level(3);
+    // A target with NEON in its baseline (thumbv7neon-*) already assumes the
+    // CPU has it, so skip the run-time probe. This also avoids getauxval,
+    // which some C libraries (older uClibc) do not have.
+    let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    if features.split(',').any(|f| f == "neon") {
+        build.define("RAPTORQ_NEON_BASELINE", None);
+    }
     // A soft-float target's compiler defaults to -mfloat-abi=soft, under which
     // GCC's arm_neon.h refuses to compile ("NEON intrinsics not available with
     // the soft-float ABI"). softfp uses the FPU and NEON inside functions but

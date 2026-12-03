@@ -15,8 +15,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__linux__)
+// RAPTORQ_NEON_BASELINE is defined by build.rs when the Rust target has NEON
+// in its baseline features, so no run-time check is needed. Otherwise NEON is
+// probed with getauxval, where the C library provides it (older uClibc does
+// not; NEON is then left unused).
+#if !defined(RAPTORQ_NEON_BASELINE) && defined(__linux__) && defined(__has_include)
+#if __has_include(<sys/auxv.h>)
 #include <sys/auxv.h>
+#define RAPTORQ_HAVE_GETAUXVAL 1
+#endif
 #endif
 
 // HWCAP_NEON from the kernel's arch/arm/include/uapi/asm/hwcap.h. Not taken
@@ -24,7 +31,9 @@
 #define RAPTORQ_HWCAP_NEON (1UL << 12)
 
 int raptorq_neon_available(void) {
-#if defined(__linux__)
+#if defined(RAPTORQ_NEON_BASELINE)
+    return 1;
+#elif defined(RAPTORQ_HAVE_GETAUXVAL)
     return (getauxval(AT_HWCAP) & RAPTORQ_HWCAP_NEON) != 0;
 #else
     return 0;
