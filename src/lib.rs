@@ -35,6 +35,7 @@ mod constraint_matrix;
 mod decoder;
 mod encoder;
 mod gf2;
+pub mod gf256;
 mod graph;
 mod iterators;
 mod matrix;
